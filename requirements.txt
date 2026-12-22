@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+pydantic
+python-dotenv
+httpx
+langchain
+langchain-openai
+langchain-anthropic
+langchain-google-genai
