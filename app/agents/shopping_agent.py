@@ -24,7 +24,7 @@ def _get_llm():
 
     if (provider == "gemini" or (not provider and google_key)) and google_key:
         from langchain_google_genai import ChatGoogleGenerativeAI
-        return ChatGoogleGenerativeAI(model="gemini-2.0-flash", google_api_key=google_key, temperature=0.2)
+        return ChatGoogleGenerativeAI(model="gemini-2.5-flash", google_api_key=google_key, temperature=0.2)
 
     if (provider == "openai" or (not provider and openai_key)) and openai_key:
         from langchain_openai import ChatOpenAI
@@ -49,7 +49,8 @@ async def _parse_query(llm, user_message: str, context_product: str) -> ParsedIn
     try:
         structured_llm = llm.with_structured_output(ParsedIntent)
         return await structured_llm.ainvoke([sys, HumanMessage(content=user_message)])
-    except Exception:
+    except Exception as e:
+        print(f"[LLM PARSE ERROR] {e}")
         return ParsedIntent(search_query=user_message.strip(), max_price=None, intent="compare")
 
 
@@ -58,8 +59,9 @@ async def _write_recommendation(llm, user_message: str, offers: List[Dict[str, A
     if len(offers) > 1:
         savings = round(offers[1]["total_price"] - best["total_price"], 2)
 
+    store_title = next((o["title"] for o in offers if o.get("source") == "Our Store"), offers[0]["title"])
     fallback = (
-        f"I compared {offers[0]['title']} at Shop Genie against the live market. "
+        f"I compared {store_title} at Shop Genie against the live market. "
         f"Best Match: {best['source']} at ${best['total_price']:.0f} ({best.get('shipping_note', 'Standard shipping')})"
         + (f" — saving you ${savings:.0f} over the next closest option." if savings > 0 else ".")
     )
@@ -82,7 +84,8 @@ async def _write_recommendation(llm, user_message: str, offers: List[Dict[str, A
             HumanMessage(content=prompt),
         ])
         return str(resp.content).strip() or fallback
-    except Exception:
+    except Exception as e:
+        print(f"[LLM REPLY ERROR] {e}")
         return fallback
 
 
@@ -99,7 +102,6 @@ async def run_shopping_agent(
     parsed = await _parse_query(llm, user_message, context_product)
     search_term = parsed.search_query or user_message
 
-    # Search live Shopify catalog first, then fallback index
     store_matches = await search_shopify_catalog(search_term, shop_domain=shop_domain)
     if not store_matches:
         store_matches = await semantic_search(search_term)
@@ -110,14 +112,12 @@ async def run_shopping_agent(
         return {"conversation_id": conversation_id, "reply": reply, "best_match": None, "comparison": []}
 
     top_store = dict(store_matches[0])
-    # Replace demo shipping text with clean wording
     if top_store.get("shipping_note") == "Free white-glove shipping":
         top_store["shipping_note"] = "Standard shipping"
 
     competitor_offers = await search_competitor_market(top_store["title"])
     all_offers = [top_store] + competitor_offers
 
-    # Apply budget filter if the shopper specified one (keep closest offers if all exceed it)
     if parsed.max_price is not None:
         within_budget = [o for o in all_offers if o["total_price"] <= parsed.max_price]
         if within_budget:
