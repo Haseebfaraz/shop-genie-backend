@@ -24,7 +24,7 @@ def _get_llm():
 
     if (provider == "gemini" or (not provider and google_key)) and google_key:
         from langchain_google_genai import ChatGoogleGenerativeAI
-        return ChatGoogleGenerativeAI(model="gemini-2.5-flash", google_api_key=google_key, temperature=0.2)
+        return ChatGoogleGenerativeAI(model="gemini-3.5-flash-lite", google_api_key=google_key)
 
     if (provider == "openai" or (not provider and openai_key)) and openai_key:
         from langchain_openai import ChatOpenAI
