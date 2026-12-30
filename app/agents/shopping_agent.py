@@ -1,4 +1,5 @@
 import os
+import re
 import json
 from typing import Dict, Any, List, Optional
 from pydantic import BaseModel, Field
@@ -6,7 +7,7 @@ from pydantic import BaseModel, Field
 from langchain_core.messages import HumanMessage, SystemMessage
 from app.tools.shopify_ucp import search_shopify_catalog
 from app.tools.competitor_search import search_competitor_market
-from app.tools.vector_store import semantic_search
+import httpx
 
 _MEMORY: Dict[str, List[Dict[str, str]]] = {}
 
@@ -35,7 +36,9 @@ def _get_llm():
 
 async def _parse_query(llm, user_message: str, context_product: str) -> ParsedIntent:
     if not llm:
-        fallback_q = context_product if context_product and "compare" in user_message.lower() else user_message
+        fallback_q = user_message.split("\nBudget:")[0]
+        if context_product and "compare" in fallback_q.lower():
+            fallback_q = context_product
         return ParsedIntent(search_query=fallback_q.strip(), max_price=None, intent="compare")
 
     sys = SystemMessage(
@@ -51,7 +54,7 @@ async def _parse_query(llm, user_message: str, context_product: str) -> ParsedIn
         return await structured_llm.ainvoke([sys, HumanMessage(content=user_message)])
     except Exception as e:
         print(f"[LLM PARSE ERROR] {e}")
-        return ParsedIntent(search_query=user_message.strip(), max_price=None, intent="compare")
+        return ParsedIntent(search_query=user_message.split("\nBudget:")[0].strip(), max_price=None, intent="compare")
 
 
 async def _write_recommendation(llm, user_message: str, offers: List[Dict[str, Any]], best: Dict[str, Any], max_price: Optional[float]) -> str:
@@ -103,32 +106,54 @@ async def run_shopping_agent(
     search_term = parsed.search_query or user_message
 
     store_matches = await search_shopify_catalog(search_term, shop_domain=shop_domain)
-    if not store_matches:
-        store_matches = await semantic_search(search_term)
+    if not store_matches and "\nBudget:" in user_message:
+        store_matches = await search_shopify_catalog(user_message.split("\nBudget:")[0], shop_domain=shop_domain)
 
     if not store_matches:
         reply = f"I couldn't find '{search_term}' in Shop Genie right now. Try searching for a product in our catalog (like headphones, a bedside lamp, or a skipping rope)."
         history.append({"role": "assistant", "content": reply})
         return {"conversation_id": conversation_id, "reply": reply, "best_match": None, "comparison": []}
 
-    top_store = dict(store_matches[0])
-    if top_store.get("shipping_note") == "Free white-glove shipping":
-        top_store["shipping_note"] = "Standard shipping"
+    fields = dict(line.split(": ", 1) for line in user_message.splitlines()[1:] if ": " in line)
+    amounts = re.findall(r"\d+(?:\.\d+)?", fields.get("Budget", "").replace(",", ""))
+    minimum = 0
+    if amounts and not re.search(r"\d+k", fields["Budget"], re.I):
+        parsed.max_price = max(map(float, amounts))
+        if len(amounts) == 2:
+            minimum = min(map(float, amounts))
+    preferences = " ".join(fields.get(k, "") for k in ("Material, style or color", "Room size"))
+    terms = set(re.findall(r"[a-z]{3,}|\d+", preferences.lower())) - {
+        "any", "and", "room", "preference", "specified", "above", "unspecified", "skip"
+    }
 
-    competitor_offers = await search_competitor_market(top_store["title"])
+    def rank(offer):
+        price = offer["total_price"]
+        words = set(re.findall(r"[a-z]{3,}|\d+", offer["title"].lower()))
+        return (
+            offer.get("in_stock") is False,
+            parsed.max_price is not None and price > parsed.max_price,
+            price < minimum,
+            -len(words & terms),
+            price,
+        )
+
+    top_store = min(store_matches, key=rank)
+    try:
+        competitor_offers = await search_competitor_market(top_store["title"]) if top_store["currency"] == "USD" else []
+    except httpx.HTTPError:
+        competitor_offers = []
     all_offers = [top_store] + competitor_offers
-
-    if parsed.max_price is not None:
-        within_budget = [o for o in all_offers if o["total_price"] <= parsed.max_price]
-        if within_budget:
-            all_offers = within_budget
-
-    all_offers.sort(key=lambda x: x["total_price"])
+    all_offers.sort(key=rank)
     best = all_offers[0]
     for offer in all_offers:
         offer["is_best_match"] = (offer is best)
 
-    reply = await _write_recommendation(llm, user_message, all_offers, best, parsed.max_price)
+    if best.get("in_stock") is False:
+        reply = "This match is currently sold out. Try another search."
+    elif "\nBudget:" in user_message:
+        reply = f"{best['source']} is my pick at {best['currency']} {best['total_price']:.2f}. Check any unconfirmed delivery costs and dimensions before ordering."
+    else:
+        reply = await _write_recommendation(llm, user_message, all_offers, best, parsed.max_price)
     history.append({"role": "assistant", "content": reply})
 
     return {

@@ -1,5 +1,8 @@
 import os
 from dotenv import load_dotenv
+
+load_dotenv()
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -8,13 +11,12 @@ from app.agents.shopping_agent import run_shopping_agent
 from app.agents.admin_bot import create_ai_product_listing
 from app.tools.vector_store import sync_store_catalog
 
-load_dotenv()
 
 app = FastAPI(title="Shop Genie (SpatialCommerce) AI Backend", version="1.0.0")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "https://localhost:3000"],
+    allow_origins=os.getenv("STOREFRONT_ORIGINS", "").split(",") + ["http://localhost:3000", "https://localhost:3000"],
     allow_origin_regex=r"https://(.*\.myshopify\.com|.*\.shopifypreview\.com)",
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
