@@ -101,6 +101,11 @@ async def run_shopping_agent(
     history = _MEMORY.setdefault(conversation_id, [])
     history.append({"role": "user", "content": user_message})
 
+    if re.fullmatch(r"(?:hello|hi|hey)[\s!?. ,]*", user_message.strip(), re.IGNORECASE):
+        reply = "Hi there! Welcome to Shop Genie. What can I help you find today?"
+        history.append({"role": "assistant", "content": reply})
+        return {"conversation_id": conversation_id, "reply": reply, "best_match": None, "comparison": []}
+
     llm = _get_llm()
     parsed = await _parse_query(llm, user_message, context_product)
     search_term = parsed.search_query or user_message
